@@ -1,0 +1,16 @@
+/sphinx_venv
+
+*.DS_Store
+*.ipynb_checkpoints/
+*.ipynb
+__pycache__/
+*.pyc
+
+*.log
+*.csv
+*.png
+*.jpg
+*.jpeg
+*.gif
+
+
