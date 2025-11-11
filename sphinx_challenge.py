@@ -326,7 +326,7 @@ def run():
         
 
 if __name__ == '__main__':
-    game = SphinxChallenge('e14b1342e60318338cb9875f15676883c0579af0')
+    game = SphinxChallenge('')
 
     with open('game_results_sine.csv', mode='a', newline='') as file:
         writer = csv.writer(file)
