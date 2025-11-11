@@ -47,6 +47,18 @@ def harmonic_filler(n, peak):
     return probabilities
 
 
+def sine_wave_filler(n, peak):
+    if not peak:
+        return None
+    if peak * 10 % 10 != 5:
+        raise ValueError("Peak must be a half-integer (e.g., 2.5, 3.5)")
+    x = np.arange(n)
+    # phase shift to align peak at desired position
+    phase_shift = (peak / n) * 2 * np.pi
+    probabilities = 0.5 * (1 + np.cos(2 * np.pi * x / n - phase_shift))
+    return probabilities.tolist()
+
+
 def circular_median(x, p_threshold=0.75, peak=True):
     x = np.array(x)
     N = len(x)
@@ -145,9 +157,9 @@ def estimate_circular_peak(x):
 
 
 def optimize_doors_setup(peaks):
-    planet0 = harmonic_filler(10, peaks[0].get('estimated_peak'))*100
-    planet1 = harmonic_filler(20, peaks[1].get('estimated_peak'))*50
-    planet2 = harmonic_filler(200, peaks[2].get('estimated_peak'))*5
+    planet0 = sine_wave_filler(10, peaks[0].get('estimated_peak'))*100
+    planet1 = sine_wave_filler(20, peaks[1].get('estimated_peak'))*50
+    planet2 = sine_wave_filler(200, peaks[2].get('estimated_peak'))*5
 
     p0 = np.asarray(planet0)
     p1 = np.asarray(planet1)
