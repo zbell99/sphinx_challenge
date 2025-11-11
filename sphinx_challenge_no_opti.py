@@ -119,9 +119,9 @@ class SphinxChallenge:
         - remaining_target: int, target number of morties remaining in citadel to stop exploration
         - num_morties: int, number of morties to send each attempt
         """
-        planet0 = helpers.harmonic_filler(10, peaks[0])
-        planet1 = helpers.harmonic_filler(20, peaks[1])
-        planet2 = helpers.harmonic_filler(200, peaks[2])
+        planet0 = helpers.sine_wave_filler(10, peaks[0])
+        planet1 = helpers.sine_wave_filler(20, peaks[1])
+        planet2 = helpers.sine_wave_filler(200, peaks[2])
 
         remaining = self.results[-1]['morties_in_citadel']
         curr_step = self.results[-1]['steps_taken'] + 1
@@ -291,8 +291,8 @@ def run():
         print("No status response received.")
 
 if __name__ == '__main__':
-    game = SphinxChallenge('e14b1342e60318338cb9875f15676883c0579af0')
-    for i in range(1, 500):
+    game = SphinxChallenge('')
+    for i in range(1, 5):
         print(f"\n=== RUNNING GAME ITERATION {i} ===\n")
         run()
 

@@ -92,20 +92,23 @@ class SphinxChallenge:
             peak0 = 5.5
 
         self.record_response(chosen_planet=1, num_morties=1)
+        #always 5 steps away from planet 0's peak
+        cands = [ (peak0 + 5) % 20, (peak0 - 5) % 20 ]
+        dist = lambda x: min(x, 20 - x)  # circular distance to 0
         if self.results[-1]['survived']:
-            # print("Survived planet 1!")
-            peak1 = 1.5
+            # choose the candidate 5 steps away from peak0 that is closer to step 0 on planet 1's 20-step cycle
+            peak1 = min(cands, key=dist)
         else:
             # print("Did not survive planet 1.")
-            peak1 = 11.5
+            peak1 = max(cands, key=dist)
 
         self.record_response(chosen_planet=2, num_morties=1)
         if self.results[-1]['survived']:
             # print("Survived planet 2!")
-            peak2 = 2.5
+            peak2 = 22.5
         else:
             # print("Did not survive planet 2.")
-            peak2 = 102.5
+            peak2 = 82.5
 
         return {0: {"estimated_peak": peak0}, 1: {"estimated_peak": peak1}, 2: {"estimated_peak": peak2}}
 
@@ -152,9 +155,9 @@ class SphinxChallenge:
                 peaks = peaks_init
             else:
                 peaks = self.estimate_peaks()
-            planet0 = helpers.harmonic_filler(10, peaks[0].get('estimated_peak'))
-            planet1 = helpers.harmonic_filler(20, peaks[1].get('estimated_peak'))
-            planet2 = helpers.harmonic_filler(200, peaks[2].get('estimated_peak'))
+            planet0 = helpers.sine_wave_filler(10, peaks[0].get('estimated_peak'))
+            planet1 = helpers.sine_wave_filler(20, peaks[1].get('estimated_peak'))
+            planet2 = helpers.sine_wave_filler(200, peaks[2].get('estimated_peak'))
 
             p0 = planet0[curr_step % len(planet0)]
             p1 = planet1[curr_step % len(planet1)]
@@ -323,13 +326,12 @@ def run():
         
 
 if __name__ == '__main__':
-    game = SphinxChallenge('e14b1342e60318338cb9875f15676883c0579af0')
-    deaths = 0
+    game = SphinxChallenge('')
 
-    with open('game_results.csv', mode='a', newline='') as file:
+    with open('game_results_sine.csv', mode='a', newline='') as file:
         writer = csv.writer(file)
-        # writer.writerow(['iteration', 'reason', 'remaining', 'peak_planet_0', 'peak_planet_1', 'peak_planet_2', 'expected_success_probability', 'raw_result'])
-        for i in range(613, 10000):
+        writer.writerow(['iteration', 'reason', 'remaining', 'peak_planet_0', 'peak_planet_1', 'peak_planet_2', 'success_rate', 'expected_success_probability', 'raw_result'])
+        for i in range(1, 10000):
             print(f"\n=== RUNNING GAME ITERATION {i} ===\n")
             status = run()
             if status != "completed":
@@ -340,6 +342,7 @@ if __name__ == '__main__':
                             game.estimate_peaks()[0]['estimated_peak'],
                             game.estimate_peaks()[1]['estimated_peak'],
                             game.estimate_peaks()[2]['estimated_peak'],
+                            game.results[-1]['morties_on_planet_jessica'] / (1000 - game.results[-1]['morties_in_citadel']),
                             helpers.expected_success_probability(results=game.results),
                             game.results])
 
