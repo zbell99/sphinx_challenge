@@ -521,7 +521,7 @@ def run():
         
 
 if __name__ == '__main__':
-    game = SphinxChallenge('e14b1342e60318338cb9875f15676883c0579af0')
+    game = SphinxChallenge('')
     # print("Starting Sphinx Challenge Game...")
     # naive_game()
     # run()
