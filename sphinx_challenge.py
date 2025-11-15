@@ -2,8 +2,11 @@ import requests
 import enum
 import pandas as pd
 import numpy as np
+import matplotlib
+matplotlib.use('Agg')  # Use a non-interactive backend
 import matplotlib.pyplot as plt
 import csv
+import traceback
 
 import helpers
 
@@ -35,6 +38,15 @@ class SphinxChallenge:
             'Authorization': f'Bearer {self.api_key}'
         }
         self.results = []
+        self.remaining = 1000
+        self.curr_success = 0
+        self.curr_steps = 0
+
+        # Three-planet streaming phasor manager (planet 0: N=10, 1: N=20, 2: N=200)
+        self.planet_manager = helpers.ThreePlanetManager(Ns=(10,20,200))
+        # print(self.planet_manager.Ns)
+        # print(self.planet_manager.phasors)
+
 
     def get_status(self):
         response = requests.get(f'{self.base_url}status/', headers=self.headers)
@@ -61,56 +73,135 @@ class SphinxChallenge:
 
     def portal(self, planet, morties):
         payload = {
-            'planet': planet,
-            'morty_count': morties
+            'planet': int(planet),
+            'morty_count': int(morties)
         }
+        # print(f"Opening portal to planet {planet} with {morties} morties...")
         response = requests.post(f'{self.base_url}portal/', headers=self.headers, json=payload)
         try: 
             res = response.json()
         except ValueError:
             # print("Response content is not valid JSON")
-            res = None
+            res = {}
             
         return res, response.status_code
     
+
     def record_response(self, chosen_planet, num_morties, p=0.5):
         response, code = self.portal(chosen_planet, num_morties)
         if response:
-            response['planet'] = chosen_planet
+            response['planet'] = int(chosen_planet)
             response['code'] = code
             response['expected_success_probability'] = p
             self.results.append(response)
+            
+            self.remaining = response.get('morties_in_citadel', self.remaining)
+            self.curr_success = response.get('morties_on_planet_jessica', self.curr_success)
+            self.curr_steps = response.get('steps_taken', self.curr_steps)
+
+            # update streaming phasor manager so each new API response updates planet state
+            try:
+                # compute cycle index for this planet (wrap by planet period)
+                cycle_idx = response.get('steps_taken') % self.planet_manager.Ns[chosen_planet]
+                # print(f"Cycle index for planet {chosen_planet}: {cycle_idx}")
+                # observed probability for this API response: 1.0 if survived True else 0.0
+                p_obs = 1.0 if response.get('survived') else 0.0
+                # print(f"Updating phasor for planet {chosen_planet} at cycle index {cycle_idx} with observed p={p_obs}")
+                self.planet_manager.update(planet=chosen_planet, idx=cycle_idx, p=p_obs)
+            except Exception:
+                print("Phasor update failed")
+                pass
+        else:
+            print(f"Error: No response received for portal to planet {chosen_planet} with {num_morties} morties. Trying again.")
+            self.record_response(chosen_planet=chosen_planet, num_morties=num_morties, p=p)
         return
     
+
+    def naive_exploration(self):
+        chosen_planet = int(np.random.randint(0, 3))
+        self.record_response(chosen_planet=chosen_planet, num_morties=1)
+        return
+    
+
     def initial_exploration(self):
-        self.record_response(chosen_planet=0, num_morties=1)
-        if self.results[-1]['survived']:
-            # print("Survived planet 0!")
-            peak0 = 0.5
-        else:
-            # print("Did not survive planet 0.")
-            peak0 = 5.5
-
         self.record_response(chosen_planet=1, num_morties=1)
-        #always 5 steps away from planet 0's peak
-        cands = [ (peak0 + 5) % 20, (peak0 - 5) % 20 ]
-        dist = lambda x: min(x, 20 - x)  # circular distance to 0
-        if self.results[-1]['survived']:
-            # choose the candidate 5 steps away from peak0 that is closer to step 0 on planet 1's 20-step cycle
-            peak1 = min(cands, key=dist)
-        else:
-            # print("Did not survive planet 1.")
-            peak1 = max(cands, key=dist)
-
         self.record_response(chosen_planet=2, num_morties=1)
-        if self.results[-1]['survived']:
-            # print("Survived planet 2!")
-            peak2 = 22.5
-        else:
-            # print("Did not survive planet 2.")
-            peak2 = 82.5
+        self.record_response(chosen_planet=0, num_morties=1)
 
-        return {0: {"estimated_peak": peak0}, 1: {"estimated_peak": peak1}, 2: {"estimated_peak": peak2}}
+        return
+    
+
+    def initial_exploration_alternate(self):
+        self.record_response(chosen_planet=0, num_morties=1)
+        self.record_response(chosen_planet=1, num_morties=1)
+        for _ in range(3):
+            # use weighted sampling based on planet success curves (first 9 steps)
+            peaks = self.estimate_peaks()
+            peaks_list = [peaks[0]['estimated_peak'], peaks[1]['estimated_peak']]
+            p0 = helpers.sine_wave_filler(10, peaks_list[0])
+            p1 = helpers.sine_wave_filler(20, peaks_list[1])
+
+            # ensure numpy arrays for probability math and only consider steps 0..8
+            p0_arr = np.asarray(p0[:9], dtype=float)
+            p1_arr = np.asarray(p1[:9], dtype=float)
+
+            # fallback to uniform if any issues (e.g., sum == 0 or NaNs)
+            if not np.isfinite(p0_arr).all() or p0_arr.sum() == 0:
+                p0_arr = np.ones(9, dtype=float)
+            if not np.isfinite(p1_arr).all() or p1_arr.sum() == 0:
+                p1_arr = np.ones(9, dtype=float)
+
+            p0_probs = p0_arr / p0_arr.sum()
+            p1_probs = p1_arr / p1_arr.sum()
+
+            # choose four unique steps alternating planets: p1, p0, p1, p0
+            chosen = [2] * 9
+
+            i1 = int(np.random.choice(range(9), p=p1_probs))
+            chosen[i1] = 1
+
+            avail2 = [i for i in range(9) if i != i1]
+            p0_avail = p0_probs[avail2]
+            p0_avail = p0_avail / p0_avail.sum()
+            i2 = int(np.random.choice(avail2, p=p0_avail))
+            chosen[i2] = 0
+
+            avail3 = [i for i in range(9) if i not in (i1, i2)]
+            p1_avail = p1_probs[avail3]
+            p1_avail = p1_avail / p1_avail.sum()
+            i3 = int(np.random.choice(avail3, p=p1_avail))
+            chosen[i3] = 1
+
+            avail4 = [i for i in range(9) if i not in (i1, i2, i3)]
+            p0_avail2 = p0_probs[avail4]
+            p0_avail2 = p0_avail2 / p0_avail2.sum()
+            i4 = int(np.random.choice(avail4, p=p0_avail2))
+            chosen[i4] = 0
+
+            for step in range(9):
+                if chosen[step] != 2:
+                    self.record_response(chosen_planet=chosen[step], num_morties=1)
+                else:
+                    self.record_response(chosen_planet=2, num_morties=3)    
+        return
+    
+
+    def learning_exploration(self, num_attempts, peaks = None):
+        params = {
+            'num_attempts': num_attempts,
+            'peaks': peaks
+        }
+        if not peaks:
+            # print("Using manual peaks for learning exploration:", peaks)
+            # estimated_peaks = game.estimate_peaks(graph=False)
+            estimated_peaks = game.get_streaming_or_batch_peaks(min_weight=1e-8)
+            params['peaks'] = estimated_peaks
+            params['num_morties'] = 1
+
+        # print("Starting learning exploration with params:", params)
+        game.exploration(rules=params)
+        return
+
 
     def exploration(self, rules = {}):
         """
@@ -121,50 +212,62 @@ class SphinxChallenge:
         - num_morties: int, number of morties to send each attempt
         - shiny_hunting: dict, parameters for shiny hunting strategy 
         """
-        remaining = self.results[-1]['morties_in_citadel']
-        curr_success = self.results[-1]['morties_on_planet_jessica']
-        curr_step = self.results[-1]['steps_taken'] + 1
         remaining_target = rules.get('remaining_target', 0)
         num_attempts = rules.get('num_attempts', 1)
         num_morties = rules.get('num_morties', None)
         peaks_init = rules.get('peaks', None)
 
         if not num_morties:
-            df = helpers.optimize_doors_setup(self.estimate_peaks())
-            strategy = helpers.optimize_doors(df, curr_step, curr_success, remaining)
-            required_p = (900 - curr_success) / remaining
-            if strategy['objective_value'] < 0.87 and curr_success/(1000 - remaining) < 0.85:
-                return "low expected value"
-            if 'shiny_hunting' in rules:
-                for p, adj in rules['shiny_hunting'].items():
-                    if required_p >= p:
-                        strategy['probability_thresholds'][1] -= adj[0]
-                        strategy['probability_thresholds'][2] -= adj[1]
-                        break
+            if peaks_init:
+                df = self.planet_manager.to_schedule(peaks_init)
+            else:
+                # df = helpers.optimize_doors_setup(self.estimate_peaks())
+                df = self.planet_manager.to_schedule(self.get_streaming_or_batch_peaks(min_weight=5))
+            strategy = helpers.optimize_doors(df, self.curr_steps + 1, self.curr_success, self.remaining)
+            # print("Initial Thresholds:", strategy['probability_thresholds'], " Objective Value:", strategy['objective_value'])
+            required_p = (900 - self.curr_success) / self.remaining
+            if required_p > 1.0:
+                return f"low expected value: required p for 900 - {required_p:.3f}"
+            if strategy['objective_value'] < 0.875 and self.curr_success/(1000 - self.remaining) < 0.86:
+                # print("Low expected value:", strategy['objective_value'])
+                return f"low expected value {strategy['objective_value']:.3f}"
 
-            # if strategy['objective_value'] < 0.92:
-            #     strategy = helpers.optimize_doors_chance(df, curr_step, curr_success, remaining, 920)
-            # print("Updated Thresholds:", strategy['probability_thresholds'])
-            # strategy = {}
-            # strategy['probability_thresholds'] = {1: 0.75, 2: 0.88}
+            if 'shiny_hunting' in rules:
+                strategy = self.shiny_hunting(rules['shiny_hunting'], strategy, required_p)
 
         attempts = 0
-        while remaining > remaining_target and attempts < num_attempts:
-            attempts += 1
+        while self.remaining > remaining_target and attempts < num_attempts:
             if peaks_init and attempts == 0:
                 peaks = peaks_init
             else:
-                peaks = self.estimate_peaks()
+                # prefer streaming phasor estimates when available, fallback to batch if low weight
+                peaks = self.get_streaming_or_batch_peaks(min_weight=5)
+                # peaks = self.estimate_peaks(graph=False)
+            attempts += 1
+
+            ### DUMB LIMITING LOGIC FOR MANUAL PEAKS ###
+            if peaks_init: # only use manual peaks for first attempt
+                peaks[2]['estimated_peak'] = peaks_init[2]['estimated_peak']
+                for p in (0, 1):
+                    if not peaks[p]['estimated_peak']:
+                        peaks[p]['estimated_peak'] = peaks_init[p]['estimated_peak']
+            ###########################################
+
             planet0 = helpers.sine_wave_filler(10, peaks[0].get('estimated_peak'))
             planet1 = helpers.sine_wave_filler(20, peaks[1].get('estimated_peak'))
             planet2 = helpers.sine_wave_filler(200, peaks[2].get('estimated_peak'))
 
-            p0 = planet0[curr_step % len(planet0)]
-            p1 = planet1[curr_step % len(planet1)]
-            p2 = planet2[curr_step % len(planet2)]
+            p0 = planet0[(self.curr_steps + 1) % len(planet0)]
+            p1 = planet1[(self.curr_steps + 1) % len(planet1)]
+            p2 = planet2[(self.curr_steps + 1) % len(planet2)]
 
             planet = [p0, p1, p2]
-            chosen_planet = int(np.argmax(planet))
+
+            # chosen_planet = helpers.random_exploration(planet, deviation = 0.00005*remaining)
+            best_prob = max(planet)
+            planet_options = [i for i, p in enumerate(planet) if p == best_prob]
+            chosen_planet = int(np.random.choice(planet_options))
+
             # print(f"Attempt {curr_step}: Chosen Planet {chosen_planet} with probability {planet[chosen_planet]} and options {planet}")
 
             if not num_morties:
@@ -176,20 +279,22 @@ class SphinxChallenge:
                     morties = 1
             else:
                 morties = num_morties
-            morties = min(morties, remaining)
 
+            ### DUMB LIMITING LOGIC FOR MANUAL PEAKS ###
+            if peaks_init and chosen_planet != 2:
+                # limit to 1 morty on non-planet 2 for first attempt with manual peaks
+                morties = 1
+            ###########################################
+
+            morties = min(morties, self.remaining)
+
+            # print(f"Attempt {attempts}: Sending {morties} Morties to Planet {chosen_planet} (p={planet[chosen_planet]:.4f})")
             self.record_response(chosen_planet, morties, planet[chosen_planet])
-            remaining = self.results[-1].get('morties_in_citadel')
-            try:
-                curr_step = self.results[-1].get('steps_taken') + 1
-            except:
-                print(self.results[-1])
-                curr_step = self.results[-1].get('steps_taken') + 1
             # print(f"Attempt {attempts}: Sent {num_morties} Morties to Planet {chosen_planet}. Remaining in citadel: {remaining}.")
         return
 
-    
-    def estimate_peaks(self):
+
+    def estimate_peaks(self, graph=False):
         # build a clean DataFrame from results
         df = pd.DataFrame(self.results).copy()
         df['survived'] = df['survived'].astype(bool)  # ensure boolean
@@ -204,15 +309,19 @@ class SphinxChallenge:
         success_rates = {}
         for planet, length in cycle_lens.items():
             dfp = df.loc[df['planet'] == planet]
-            rates = dfp.groupby('cycle_step')['survived'].mean().reindex(range(length), fill_value=0.5)
-            success_rates[planet] = {'rates': rates.tolist(), 'median_peak': None, 'median_trough': None, 'estimated_peak': None}
+            rates = dfp.groupby('cycle_step')['survived'].mean().reindex(range(length), fill_value=np.nan).values
+            counts = dfp.groupby('cycle_step')['survived'].count().reindex(range(length), fill_value=0).values
+            success_rates[planet] = {'rates': rates.tolist(), 'counts': counts.tolist(), 'estimated_peak': None}
         # print(success_rates)
 
+        peaks = self.get_streaming_or_batch_peaks(min_weight=1e-8)
         for planet, rates in success_rates.items():
-            rates['median_peak'], rates['median_trough'] = helpers.estimate_circular_peak(rates['rates'])
-            rates['estimated_peak'] = rates['median_peak']
+            # rates['estimated_peak'], _ = helpers.estimate_circular_peak(rates['rates'])#, rates['counts'], cycle_lens[planet])
+            rates['estimated_peak'] = peaks[planet]['estimated_peak']
+            rates['estimated_trough'] = (rates['estimated_peak'] + cycle_lens[planet]/2) % cycle_lens[planet]
+            # print(f"Planet {planet} Estimated Peak at cycle step {rates['estimated_peak']}")
 
-        def plot_success_rates():
+        def plot_success_rates(graph_name):
             n = len(cycle_lens)
             fig, axes = plt.subplots(n, 1, figsize=(10, 3 * n), sharey=False)
             if n == 1:
@@ -235,81 +344,149 @@ class SphinxChallenge:
                 ax.bar(x, missing, color='#d3d3d3', label='missing')
                 ax.bar(x, failure, bottom=missing, color='#ff9999', label='failure (0)')
                 ax.bar(x, success, bottom=missing+failure, color='#66c2a5', label='success (1)')
-                if success_rates[planet]['median_peak'] is not None:
-                    ax.axvline(success_rates[planet]['median_peak'], color='blue', linestyle='--', label='Median Peak')
-                if success_rates[planet]['median_trough'] is not None:
-                    ax.axvline(success_rates[planet]['median_trough'], color='orange', linestyle='--', label='Median Trough')
+                if success_rates[planet]['estimated_peak'] is not None:
+                    ax.axvline(success_rates[planet]['estimated_peak'], color='blue', linestyle='--', label='Estimated Peak')
+                if success_rates[planet]['estimated_trough'] is not None:
+                    ax.axvline(success_rates[planet]['estimated_trough'], color='orange', linestyle='--', label='Estimated Trough')
 
                 ax.set_title(f'Planet {planet} — Counts per Cycle Step (missing / 0 / 1)')
                 ax.set_xlabel('Cycle Step')
                 ax.set_ylabel('Count')
                 ax.set_xlim(-0.5, length - 0.5)
-                ax.legend()
+                # ax.legend()
 
             plt.tight_layout()
-            plt.savefig(f'success_rates_{len(df)}.png')
-        # if len(df) % 50 == 0:
-        #     plot_success_rates()
+            plt.savefig(graph_name)
+            plt.close()
+        
+        if graph:
+            plot_success_rates(f"success_rates_phasor_{len(df)}.png")
 
         return success_rates
     
+    def get_streaming_or_batch_peaks(self, min_weight=5):
+        """
+        Return peaks preferring streaming phasor estimates when phasor effective weight >= min_weight.
+        Otherwise fall back to the batch estimate_peaks().
+        Returns mapping {planet: {'estimated_peak': x}}
+        """
+        pm = self.planet_manager.peak_all(snap_half=True, min_weight=1e-8)
+        # if any planet has insufficient weight, use batch
+        # for i, res in pm.items():
+        #     peak = res.get('estimated_peak', None)
+        #     details = res.get('details', None)
+
+        #     if peak is None or (details is None) or details.get('effective_weight', 0) < min_weight:
+        #         return self.estimate_peaks()
+        # all planets ok, return simple mapping
+        return {i: {'estimated_peak': pm[i]['estimated_peak']} for i in pm}
+
+
+    def shiny_hunting(self, rules, strategy, required_p):
+        for p, adj in rules.items():
+            if required_p >= p:
+                print(f"Applying shiny hunting adjustments for required p={required_p:.3f} >= {p}")
+                strategy['probability_thresholds'][1] -= adj[0]
+                strategy['probability_thresholds'][2] -= adj[1]
+                break
+        return strategy
+    
+
     def close_peak_checker(self):
-        estimated_peaks = game.estimate_peaks()
+        estimated_peaks = self.get_streaming_or_batch_peaks(min_weight=1e-8)
         peak_diff = abs(estimated_peaks[0]['estimated_peak'] - estimated_peaks[1]['estimated_peak']) % 10
         if peak_diff < 3.0 or peak_diff > 7.0:
-            print(f"\n\n*** ALERT: Close Peaks Detected (Diff: {peak_diff:.2f}). Starting new game ***\n\n")
+            print(f"*** Close Peaks: {peak_diff:.2f}) ***")
             return True
         return False
 
+def naive_game():
+    game.start_game()
+    game.initial_exploration()
+    # counter = 0
+    while game.remaining > 0:
+        # counter += 1
+        # print(f"Naive Exploration Step {counter} with {game.remaining} Morties remaining...")
+        game.naive_exploration()
+        if game.curr_steps % 50 == 0 or (game.curr_steps < 50 and game.curr_steps % 10 == 0):
+            estimated_peaks = game.estimate_peaks(graph=True)
+            response, _ = game.get_status()
+            if response:
+                success = response.get('morties_on_planet_jessica')
+                fail = response.get('morties_lost')
+                print(f"Status after {game.curr_steps} steps: {success / (fail + success):.2%} success rate with {1000 - response.get('morties_in_citadel')} Morties sent.")
+                print(f"Estimated Peaks: {estimated_peaks[0]['estimated_peak']}, {estimated_peaks[1]['estimated_peak']}, {estimated_peaks[2]['estimated_peak']}")
+                # print(f"Median Peaks: {estimated_peaks[0]['median_peak']}, {estimated_peaks[1]['median_peak']}, {estimated_peaks[2]['median_peak']}")
+                # print(f"Median Troughs: {estimated_peaks[0]['median_trough']}, {estimated_peaks[1]['median_trough']}, {estimated_peaks[2]['median_trough']}")
+            else:
+                print("No status response received.")
 def run():
     game.start_game()
 
-    peaks = game.initial_exploration()
+    # game.initial_exploration()
+    # game.initial_exploration_alternate()
+    # response, _ = game.get_status()
+    # if response:
+    #     success = response.get('morties_on_planet_jessica')
+    #     fail = response.get('morties_lost')
+    #     rate = success / (fail + success)
+    #     print(f"Status after {game.curr_steps} steps: {rate:.2%} success rate with {1000 - response.get('morties_in_citadel')} Morties sent.")
+    #     if rate < 0.70:
+    #         return "bad luck initial exploration"
+    #     # print(f"Estimated Peaks: {estimated_peaks[0]['estimated_peak']}, {estimated_peaks[1]['estimated_peak']}, {estimated_peaks[2]['estimated_peak']}")
+    #     # print(f"Median Peaks: {estimated_peaks[0]['median_peak']}, {estimated_peaks[1]['median_peak']}, {estimated_peaks[2]['median_peak']}")
+    #     # print(f"Median Troughs: {estimated_peaks[0]['median_trough']}, {estimated_peaks[1]['median_trough']}, {estimated_peaks[2]['median_trough']}")
+    # else:
+    #     print("No status response received.")
 
-    game.exploration(
-        rules={'peaks': peaks, 'num_attempts': 1, 'num_morties': 1}
-    )
+    # estimated_peaks = game.estimate_peaks(graph=False)
+    # estimated_peaks = game.get_streaming_or_batch_peaks(min_weight=1e-8)
+    peaks = {
+        0: {"estimated_peak": 5.5},
+        1: {"estimated_peak": 0.5},
+        2: {"estimated_peak": 32.5}
+    }
+    game.learning_exploration(num_attempts=30, peaks=peaks)
 
-    while game.results[-1]['morties_in_citadel'] > 960:
-        game.exploration(rules={'num_attempts': 10, 'num_morties': 1})
+    response, _ = game.get_status()
+    if response:
+        success = response.get('morties_on_planet_jessica')
+        fail = response.get('morties_lost')
+        rate = success / (fail + success)
+        print(f"Status after {game.results[-1]['steps_taken']} steps: {rate:.2%} success rate with {1000 - response.get('morties_in_citadel')} Morties sent.")
+        if rate < 0.80:
+            return "bad luck initial exploration"
 
 
-    shiny_hunting_rules = {
-        0.99: [0.5, 0.4],
-        0.98: [0.4, 0.3],
-        0.97: [0.3, 0.2],
-        0.96: [0.2, 0.1],
-        0.95: [0.1, 0.1],
-        0.94: [0.1, 0.05],
-        0.93: [0.05, 0.05],
-        0.92: [0.05, 0.0],
-    }   
+    shiny_hunting_rules = {}   
     
     # print(f"Estimated Peaks after Secondary Exploration: \n  Planet 0: {estimated_peaks[0]['estimated_peak']} \n  Planet 1: {estimated_peaks[1]['estimated_peak']} \n  Planet 2: {estimated_peaks[2]['estimated_peak']}")
-    while game.results[-1]['morties_in_citadel'] > 0:
-        num_attempts = 50
+
+    while game.remaining > 0:
+        if game.curr_steps <= 100:
+            num_attempts = 10
+        else:
+            num_attempts = 50
         runner = game.exploration(rules={'num_attempts': num_attempts, "shiny_hunting": shiny_hunting_rules})
-        if runner == "low expected value":
-            return "low expected value"
-        # estimated_peaks = game.estimate_peaks()
-        # print(f"Estimated Peaks after further Exploration: {estimated_peaks}")
+        if runner and "low expected value" in runner:
+            return runner
+        estimated_peaks = game.estimate_peaks(graph=False)
+        # print(f"Estimated Peaks after further Exploration: {float(estimated_peaks[0]['estimated_peak'])} {float(estimated_peaks[1]['estimated_peak'])} {float(estimated_peaks[2]['estimated_peak'])}")
 
-        num_steps = game.results[-1]['steps_taken']
-        if num_steps % 50 >= 0 and num_steps % 50 < num_attempts:
-            if game.close_peak_checker():
-                return "close peaks"
+        if game.curr_steps % 50 >= 0 and game.curr_steps % 50 < num_attempts:
+            # if game.close_peak_checker():
+            #     return "close peaks"
             
-
-            # response, _ = game.get_status()
-            # if response:
-            #     success = response.get('morties_on_planet_jessica')
-            #     fail = response.get('morties_lost')
-            #     print(f"\n\nStatus after {game.results[-1]['steps_taken']} steps: {success / (fail + success):.2%} success rate with {1000 - response.get('morties_in_citadel')} Morties sent.")
-            #     print(f"Estimated Peaks: {estimated_peaks[0]['estimated_peak']}, {estimated_peaks[1]['estimated_peak']}, {estimated_peaks[2]['estimated_peak']}")
-            #     # print(f"Median Peaks: {estimated_peaks[0]['median_peak']}, {estimated_peaks[1]['median_peak']}, {estimated_peaks[2]['median_peak']}")
-            #     # print(f"Median Troughs: {estimated_peaks[0]['median_trough']}, {estimated_peaks[1]['median_trough']}, {estimated_peaks[2]['median_trough']}")
-            # else:
-            #     print("No status response received.")
+            response, _ = game.get_status()
+            if response:
+                success = response.get('morties_on_planet_jessica')
+                fail = response.get('morties_lost')
+                print(f"Status after {game.curr_steps} steps: {success / (fail + success):.2%} success rate with {1000 - response.get('morties_in_citadel')} Morties sent.")
+                # print(f"Estimated Peaks: {estimated_peaks[0]['estimated_peak']}, {estimated_peaks[1]['estimated_peak']}, {estimated_peaks[2]['estimated_peak']}")
+                # print(f"Median Peaks: {estimated_peaks[0]['median_peak']}, {estimated_peaks[1]['median_peak']}, {estimated_peaks[2]['median_peak']}")
+                # print(f"Median Troughs: {estimated_peaks[0]['median_trough']}, {estimated_peaks[1]['median_trough']}, {estimated_peaks[2]['median_trough']}")
+            else:
+                print("No status response received.")
     
     #FINAL STATUS
     response, _ = game.get_status()
@@ -327,22 +504,35 @@ def run():
 
 if __name__ == '__main__':
     game = SphinxChallenge('')
+    # print("Starting Sphinx Challenge Game...")
+    # naive_game()
+    # run()
+    deaths=0
 
-    with open('game_results_sine.csv', mode='a', newline='') as file:
+    with open('game_results_circ_med.csv', mode='a', newline='') as file:
         writer = csv.writer(file)
-        writer.writerow(['iteration', 'reason', 'remaining', 'peak_planet_0', 'peak_planet_1', 'peak_planet_2', 'success_rate', 'expected_success_probability', 'raw_result'])
+        # writer.writerow(['iteration', 'reason', 'remaining', 'success_rate', 'peak_planet_0', 'peak_planet_1', 'peak_planet_2', 'expected_success_probability', 'raw_result'])
         for i in range(1, 10000):
             print(f"\n=== RUNNING GAME ITERATION {i} ===\n")
-            status = run()
-            if status != "completed":
-                print(f"Game ended early due to: {status}")
-            writer.writerow([i,
-                            status,
-                            game.results[-1]['morties_in_citadel'],
-                            game.estimate_peaks()[0]['estimated_peak'],
-                            game.estimate_peaks()[1]['estimated_peak'],
-                            game.estimate_peaks()[2]['estimated_peak'],
-                            game.results[-1]['morties_on_planet_jessica'] / (1000 - game.results[-1]['morties_in_citadel']),
-                            helpers.expected_success_probability(results=game.results),
-                            game.results])
-
+            try:
+                status = run()
+                if status != "completed":
+                    print(f"Game ended early due to: {status}")
+                # peaks = game.get_streaming_or_batch_peaks(min_weight=1e-8)
+                peaks = game.estimate_peaks(graph=False)
+                writer.writerow([i,
+                                status,
+                                game.results[-1]['morties_in_citadel'],
+                                game.results[-1]['morties_on_planet_jessica'] / (1000 - game.results[-1]['morties_in_citadel']),
+                                peaks[0]['estimated_peak'],
+                                peaks[1]['estimated_peak'],
+                                peaks[2]['estimated_peak'],
+                                helpers.expected_success_probability(results=game.results),
+                                game.results])
+                deaths = 0
+            except Exception as e:
+                deaths += 1
+                print(f"Game iteration {i} failed with exception: {e}. Total deaths so far: {deaths}")
+                i-=1
+                if deaths > 10:
+                    break
