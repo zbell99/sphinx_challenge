@@ -176,9 +176,9 @@ def random_exploration(planet_probs, deviation=0.01):
 
 
 def optimize_doors_setup(peaks):
-    planet0 = sine_wave_filler(10, peaks[0].get('estimated_peak'))*100
-    planet1 = sine_wave_filler(20, peaks[1].get('estimated_peak'))*50
-    planet2 = sine_wave_filler(200, peaks[2].get('estimated_peak'))*5
+    planet0 = sine_wave_filler(10, peaks[0].get('estimated_peak'))*600
+    planet1 = sine_wave_filler(20, peaks[1].get('estimated_peak'))*30
+    planet2 = sine_wave_filler(200, peaks[2].get('estimated_peak'))*3
 
     p0 = np.asarray(planet0)
     p1 = np.asarray(planet1)
@@ -192,7 +192,7 @@ def optimize_doors_setup(peaks):
     p_max = np.maximum.reduce([p0, p1, p2])
     best_planet = np.argmax(np.vstack([p0, p1, p2]), axis=0)
 
-    df_final = pd.DataFrame({'step': list(range(1000)), 'p': p_max, 'planet': best_planet})
+    df_final = pd.DataFrame({'step': list(range(600)), 'p': p_max, 'planet': best_planet})
     return df_final
 
 
@@ -223,7 +223,11 @@ def optimize_doors(df_final: pd.DataFrame, n: int, cur: int, rem: int):
     # Filter for the first n steps
     df = df_final[df_final["step"] >= n].copy()
     steps = [int(s) for s in sorted(df["step"].unique())]
-    
+
+    if len(steps) > 1:
+        gaps = [steps[i] - steps[i-1] for i in range(1, len(steps))]
+        if any(g != 1 for g in gaps):
+            print(f"WARNING: Non-consecutive steps detected at n={n}: {steps[:10]}...")
 
     model = LpProblem("Door_Optimization", LpMaximize)
 
@@ -719,7 +723,7 @@ class ThreePlanetManager:
                 accepted[i] = peak
         return accepted
 
-    def to_schedule(self, peaks, length=1000):
+    def to_schedule(self, peaks, length=600):
         """
         Build a DataFrame schedule similar to optimize_doors_setup from a peaks mapping.
         peaks should be mapping {planet: {'estimated_peak': x}} or {planet: x}
@@ -736,9 +740,9 @@ class ThreePlanetManager:
             else:
                 pvals[i] = v
 
-        planet0 = sine_wave_filler(self.Ns[0], pvals[0])*100
-        planet1 = sine_wave_filler(self.Ns[1], pvals[1])*50
-        planet2 = sine_wave_filler(self.Ns[2], pvals[2])*5
+        planet0 = sine_wave_filler(self.Ns[0], pvals[0])*60
+        planet1 = sine_wave_filler(self.Ns[1], pvals[1])*30
+        planet2 = sine_wave_filler(self.Ns[2], pvals[2])*3
 
         p0 = np.asarray(planet0)
         p1 = np.asarray(planet1)
