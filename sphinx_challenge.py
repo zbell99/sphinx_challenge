@@ -61,6 +61,11 @@ class SphinxChallenge:
 
     def start_game(self):
         self.results = []
+        self.remaining = 1000
+        self.curr_success = 0
+        self.curr_steps = 0
+        self.planet_manager.reset()
+
         response = requests.post(f'{self.base_url}start/', headers=self.headers)
         try: 
             res = response.json()
@@ -242,7 +247,9 @@ class SphinxChallenge:
             else:
                 # prefer streaming phasor estimates when available, fallback to batch if low weight
                 peaks = self.get_streaming_or_batch_peaks(min_weight=5)
-                # peaks = self.estimate_peaks(graph=False)
+                # print("Using streaming phasor peaks for exploration:", peaks)
+                # peaks2 = self.estimate_peaks(graph=False)
+                # print("Using batch estimated peaks for exploration:", peaks2)
             attempts += 1
 
             ### DUMB LIMITING LOGIC FOR MANUAL PEAKS ###
@@ -252,6 +259,8 @@ class SphinxChallenge:
                     if not peaks[p]['estimated_peak']:
                         peaks[p]['estimated_peak'] = peaks_init[p]['estimated_peak']
             ###########################################
+
+            # print("Exploration Attempt", self.curr_steps+1, "with peaks:", {k: v['estimated_peak'] for k, v in peaks.items()})
 
             planet0 = helpers.sine_wave_filler(10, peaks[0].get('estimated_peak'))
             planet1 = helpers.sine_wave_filler(20, peaks[1].get('estimated_peak'))
@@ -281,7 +290,7 @@ class SphinxChallenge:
                 morties = num_morties
 
             ### DUMB LIMITING LOGIC FOR MANUAL PEAKS ###
-            if peaks_init and chosen_planet != 2:
+            if self.curr_steps<100 and chosen_planet != 2:
                 # limit to 1 morty on non-planet 2 for first attempt with manual peaks
                 morties = 1
             ###########################################
@@ -316,7 +325,7 @@ class SphinxChallenge:
 
         peaks = self.get_streaming_or_batch_peaks(min_weight=1e-8)
         for planet, rates in success_rates.items():
-            # rates['estimated_peak'], _ = helpers.estimate_circular_peak(rates['rates'])#, rates['counts'], cycle_lens[planet])
+            # rates['estimated_peak'], rates['estimated_trough'] = helpers.estimate_circular_peak(rates['rates'])
             rates['estimated_peak'] = peaks[planet]['estimated_peak']
             rates['estimated_trough'] = (rates['estimated_peak'] + cycle_lens[planet]/2) % cycle_lens[planet]
             # print(f"Planet {planet} Estimated Peak at cycle step {rates['estimated_peak']}")
@@ -370,6 +379,11 @@ class SphinxChallenge:
         Otherwise fall back to the batch estimate_peaks().
         Returns mapping {planet: {'estimated_peak': x}}
         """
+        defaults = {
+            0: 5.5,
+            1: 0.5,
+            2: 32.5
+        }
         pm = self.planet_manager.peak_all(snap_half=True, min_weight=1e-8)
         # if any planet has insufficient weight, use batch
         # for i, res in pm.items():
@@ -378,6 +392,9 @@ class SphinxChallenge:
 
         #     if peak is None or (details is None) or details.get('effective_weight', 0) < min_weight:
         #         return self.estimate_peaks()
+        for i , res in pm.items():
+            if res.get('details', {}).get('effective_weight', 0) < min_weight:
+                pm[i]['estimated_peak'] = defaults.get(i, None)
         # all planets ok, return simple mapping
         return {i: {'estimated_peak': pm[i]['estimated_peak']} for i in pm}
 
@@ -396,7 +413,7 @@ class SphinxChallenge:
         estimated_peaks = self.get_streaming_or_batch_peaks(min_weight=1e-8)
         peak_diff = abs(estimated_peaks[0]['estimated_peak'] - estimated_peaks[1]['estimated_peak']) % 10
         if peak_diff < 3.0 or peak_diff > 7.0:
-            print(f"*** Close Peaks: {peak_diff:.2f}) ***")
+            # print(f"*** Close Peaks: {peak_diff:.2f}) ***")
             return True
         return False
 
@@ -409,7 +426,7 @@ def naive_game():
         # print(f"Naive Exploration Step {counter} with {game.remaining} Morties remaining...")
         game.naive_exploration()
         if game.curr_steps % 50 == 0 or (game.curr_steps < 50 and game.curr_steps % 10 == 0):
-            estimated_peaks = game.estimate_peaks(graph=True)
+            estimated_peaks = game.estimate_peaks(graph=False)
             response, _ = game.get_status()
             if response:
                 success = response.get('morties_on_planet_jessica')
@@ -470,12 +487,13 @@ def run():
         runner = game.exploration(rules={'num_attempts': num_attempts, "shiny_hunting": shiny_hunting_rules})
         if runner and "low expected value" in runner:
             return runner
-        estimated_peaks = game.estimate_peaks(graph=False)
+        # estimated_peaks = game.get_streaming_or_batch_peaks()
         # print(f"Estimated Peaks after further Exploration: {float(estimated_peaks[0]['estimated_peak'])} {float(estimated_peaks[1]['estimated_peak'])} {float(estimated_peaks[2]['estimated_peak'])}")
 
-        if game.curr_steps % 50 >= 0 and game.curr_steps % 50 < num_attempts:
-            # if game.close_peak_checker():
-            #     return "close peaks"
+        if game.curr_steps % 50 >= 0 and game.curr_steps % 50 < num_attempts and game.curr_steps > 100:
+            if game.close_peak_checker():
+                return "close peaks"
+            # peaks_g = game.estimate_peaks(graph=True)
             
             response, _ = game.get_status()
             if response:
@@ -503,13 +521,13 @@ def run():
         
 
 if __name__ == '__main__':
-    game = SphinxChallenge('')
+    game = SphinxChallenge('e14b1342e60318338cb9875f15676883c0579af0')
     # print("Starting Sphinx Challenge Game...")
     # naive_game()
     # run()
     deaths=0
 
-    with open('game_results_circ_med.csv', mode='a', newline='') as file:
+    with open('game_results_best_peaks.csv', mode='a', newline='') as file:
         writer = csv.writer(file)
         # writer.writerow(['iteration', 'reason', 'remaining', 'success_rate', 'peak_planet_0', 'peak_planet_1', 'peak_planet_2', 'expected_success_probability', 'raw_result'])
         for i in range(1, 10000):
@@ -518,8 +536,8 @@ if __name__ == '__main__':
                 status = run()
                 if status != "completed":
                     print(f"Game ended early due to: {status}")
-                # peaks = game.get_streaming_or_batch_peaks(min_weight=1e-8)
-                peaks = game.estimate_peaks(graph=False)
+                peaks = game.get_streaming_or_batch_peaks(min_weight=1e-8)
+                # peaks = game.estimate_peaks(graph=False)
                 writer.writerow([i,
                                 status,
                                 game.results[-1]['morties_in_citadel'],
