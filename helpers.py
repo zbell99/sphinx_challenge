@@ -249,6 +249,11 @@ def optimize_doors(df_final: pd.DataFrame, n: int, cur: int, rem: int):
     for i in steps[1:]:
         model += 3*morties[i-1] >= morties[i], f"No_Skipped_Steps_{i}"
 
+    # for idx in range(1, len(steps)):
+    #     prev_step = steps[idx - 1]
+    #     curr_step = steps[idx]
+    #     model += 3*morties[prev_step] >= morties[curr_step], f"No_Skipped_Steps_{curr_step}"
+
     
     # Problem
     solver = PULP_CBC_CMD(msg=False)    
