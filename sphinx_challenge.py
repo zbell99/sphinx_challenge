@@ -459,9 +459,9 @@ def run():
     # estimated_peaks = game.estimate_peaks(graph=False)
     # estimated_peaks = game.get_streaming_or_batch_peaks(min_weight=1e-8)
     peaks = {
-        0: {"estimated_peak": 5.5},
-        1: {"estimated_peak": 0.5},
-        2: {"estimated_peak": 32.5}
+        0: {"estimated_peak": 0.5},
+        1: {"estimated_peak": 5.5},
+        2: {"estimated_peak": 36.5}
     }
     game.learning_exploration(num_attempts=30, peaks=peaks)
 
@@ -471,7 +471,7 @@ def run():
         fail = response.get('morties_lost')
         rate = success / (fail + success)
         print(f"Status after {game.results[-1]['steps_taken']} steps: {rate:.2%} success rate with {1000 - response.get('morties_in_citadel')} Morties sent.")
-        if rate < 0.80:
+        if rate < 0.75:
             return "bad luck initial exploration"
 
 
@@ -480,7 +480,7 @@ def run():
     # print(f"Estimated Peaks after Secondary Exploration: \n  Planet 0: {estimated_peaks[0]['estimated_peak']} \n  Planet 1: {estimated_peaks[1]['estimated_peak']} \n  Planet 2: {estimated_peaks[2]['estimated_peak']}")
 
     while game.remaining > 0:
-        if game.curr_steps <= 100:
+        if game.curr_steps <= 60:
             num_attempts = 10
         else:
             num_attempts = 50
@@ -491,8 +491,8 @@ def run():
         # print(f"Estimated Peaks after further Exploration: {float(estimated_peaks[0]['estimated_peak'])} {float(estimated_peaks[1]['estimated_peak'])} {float(estimated_peaks[2]['estimated_peak'])}")
 
         if game.curr_steps % 50 >= 0 and game.curr_steps % 50 < num_attempts and game.curr_steps > 100:
-            if game.close_peak_checker():
-                return "close peaks"
+            # if game.close_peak_checker():
+            #     return "close peaks"
             # peaks_g = game.estimate_peaks(graph=True)
             
             response, _ = game.get_status()
@@ -521,7 +521,7 @@ def run():
         
 
 if __name__ == '__main__':
-    game = SphinxChallenge('')
+    game = SphinxChallenge('YOUR_API_KEY_HERE')
     # print("Starting Sphinx Challenge Game...")
     # naive_game()
     # run()
@@ -530,12 +530,14 @@ if __name__ == '__main__':
     with open('game_results_best_peaks.csv', mode='a', newline='') as file:
         writer = csv.writer(file)
         # writer.writerow(['iteration', 'reason', 'remaining', 'success_rate', 'peak_planet_0', 'peak_planet_1', 'peak_planet_2', 'expected_success_probability', 'raw_result'])
-        for i in range(1, 10000):
+        for i in range(1, 100000):
             print(f"\n=== RUNNING GAME ITERATION {i} ===\n")
             try:
                 status = run()
                 if status != "completed":
                     print(f"Game ended early due to: {status}")
+                if status == "bad luck initial exploration":
+                    continue
                 peaks = game.get_streaming_or_batch_peaks(min_weight=1e-8)
                 # peaks = game.estimate_peaks(graph=False)
                 writer.writerow([i,
