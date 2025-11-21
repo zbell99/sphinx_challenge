@@ -230,9 +230,9 @@ class SphinxChallenge:
                 df = self.planet_manager.to_schedule(self.get_streaming_or_batch_peaks(min_weight=5))
             strategy = helpers.optimize_doors(df, self.curr_steps + 1, self.curr_success, self.remaining)
             # print("Initial Thresholds:", strategy['probability_thresholds'], " Objective Value:", strategy['objective_value'])
-            required_p = (900 - self.curr_success) / self.remaining
+            required_p = (915 - self.curr_success) / self.remaining
             if required_p > 1.0:
-                return f"low expected value: required p for 900 - {required_p:.3f}"
+                return f"low expected value: required p for 915 - {required_p:.3f}"
             if strategy['objective_value'] < 0.875 and self.curr_success/(1000 - self.remaining) < 0.86:
                 # print("Low expected value:", strategy['objective_value'])
                 return f"low expected value {strategy['objective_value']:.3f}"
@@ -253,7 +253,7 @@ class SphinxChallenge:
             attempts += 1
 
             ### DUMB LIMITING LOGIC FOR MANUAL PEAKS ###
-            if peaks_init: # only use manual peaks for first attempt
+            if peaks_init and self.curr_steps < 20: # only use manual peaks for first attempt
                 peaks[2]['estimated_peak'] = peaks_init[2]['estimated_peak']
                 for p in (0, 1):
                     if not peaks[p]['estimated_peak']:
@@ -274,7 +274,8 @@ class SphinxChallenge:
 
             # chosen_planet = helpers.random_exploration(planet, deviation = 0.00005*remaining)
             best_prob = max(planet)
-            planet_options = [i for i, p in enumerate(planet) if p == best_prob]
+            tolerance = 0.01  # or a larger value if you want "close" to mean within, say, 0.01
+            planet_options = [i for i, p in enumerate(planet) if np.isclose(p, best_prob, atol=tolerance)]
             chosen_planet = int(np.random.choice(planet_options))
 
             # print(f"Attempt {curr_step}: Chosen Planet {chosen_planet} with probability {planet[chosen_planet]} and options {planet}")
@@ -290,7 +291,7 @@ class SphinxChallenge:
                 morties = num_morties
 
             ### DUMB LIMITING LOGIC FOR MANUAL PEAKS ###
-            if self.curr_steps<100 and chosen_planet != 2:
+            if self.curr_steps<90 and chosen_planet != 2:
                 # limit to 1 morty on non-planet 2 for first attempt with manual peaks
                 morties = 1
             ###########################################
@@ -381,8 +382,8 @@ class SphinxChallenge:
         """
         defaults = {
             0: 5.5,
-            1: 0.5,
-            2: 32.5
+            1: 2.5,
+            2: 36.5
         }
         pm = self.planet_manager.peak_all(snap_half=True, min_weight=1e-8)
         # if any planet has insufficient weight, use batch
@@ -459,11 +460,40 @@ def run():
     # estimated_peaks = game.estimate_peaks(graph=False)
     # estimated_peaks = game.get_streaming_or_batch_peaks(min_weight=1e-8)
     peaks = {
-        0: {"estimated_peak": 0.5},
-        1: {"estimated_peak": 5.5},
+        0: {"estimated_peak": 5.5},
+        1: {"estimated_peak": 2.5},
         2: {"estimated_peak": 36.5}
     }
-    game.learning_exploration(num_attempts=30, peaks=peaks)
+    game.learning_exploration(num_attempts=20, peaks=peaks)
+    response, _ = game.get_status()
+    if response:
+        success = response.get('morties_on_planet_jessica')
+        fail = response.get('morties_lost')
+        rate = success / (fail + success)
+        print(f"Status after {game.results[-1]['steps_taken']} steps: {rate:.2%} success rate with {1000 - response.get('morties_in_citadel')} Morties sent.")
+        if rate < 0.60:
+            return "bad luck initial exploration"
+        
+    for i in range(30):
+        game.record_response(chosen_planet=2, num_morties=3)
+
+    response, _ = game.get_status()
+    if response:
+        success = response.get('morties_on_planet_jessica')
+        fail = response.get('morties_lost')
+        rate = success / (fail + success)
+        print(f"Status after {game.results[-1]['steps_taken']} steps: {rate:.2%} success rate with {1000 - response.get('morties_in_citadel')} Morties sent.")
+        if rate < 0.75:
+            return "bad luck initial exploration"
+    
+
+    upd_peaks = game.get_streaming_or_batch_peaks(min_weight=5)
+    if upd_peaks[0]['estimated_peak'] is not None:
+        peaks[0]['estimated_peak'] = upd_peaks[0]['estimated_peak']
+    if upd_peaks[1]['estimated_peak'] is not None:
+        peaks[1]['estimated_peak'] = upd_peaks[1]['estimated_peak']
+    
+    game.learning_exploration(num_attempts=20, peaks=peaks)
 
     response, _ = game.get_status()
     if response:
