@@ -501,7 +501,7 @@ def run():
         fail = response.get('morties_lost')
         rate = success / (fail + success)
         print(f"Status after {game.results[-1]['steps_taken']} steps: {rate:.2%} success rate with {1000 - response.get('morties_in_citadel')} Morties sent.")
-        if rate < 0.80:
+        if rate < 0.75:
             return "bad luck initial exploration"
 
 
